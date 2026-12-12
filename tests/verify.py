@@ -158,3 +158,16 @@ def the_installed_command_verifies(store, tmp_path):
     assert command, "the console script is installed in the test environment"
     out = subprocess.run([command, "--data", str(tmp_path), "verify"], capture_output=True, text=True)
     assert out.returncode == 0 and "trades" in out.stdout, out.stderr
+
+
+def a_sidecar_a_network_share_leaves_beside_a_file_is_not_read(store, tmp_path):
+    """macOS writes `._<name>` beside each file it copies to a share; the views must still read there."""
+    _seed(store)
+    _export()
+    for path in list((tmp_path / "crypto").rglob("*.parquet")):
+        path.with_name(f"._{path.name}").write_bytes(b"\x00\x05\x16\x07 not parquet")
+    code, said = _verify()
+    assert code == 0, said
+    # And a full export, which removes what it did not write, leaves the sidecars alone.
+    _export("--full")
+    assert _verify()[0] == 0

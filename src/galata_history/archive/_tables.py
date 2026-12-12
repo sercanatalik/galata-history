@@ -132,7 +132,8 @@ class Table:
 
     @property
     def glob(self) -> str:
-        return "*/*/*.parquet" if self.grain in ("day", "month") else "*/*.parquet"
+        # A name starting with a dot is skipped: macOS leaves `._<name>` sidecars beside files on a network share.
+        return "*/*/[!.]*.parquet" if self.grain in ("day", "month") else "*/[!.]*.parquet"
 
 
 def _from(schema: dict[str, pl.DataType], keep: tuple[str, ...] = ()) -> dict[str, pl.DataType]:
