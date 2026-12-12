@@ -1,0 +1,13 @@
+# Data is never source: the data folder lives outside the repository.
+/var
+/marketdata
+
+# The maintainer's local tooling.
+/.claude/
+/openspec/
+
+.DS_Store
+/.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
