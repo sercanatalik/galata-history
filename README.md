@@ -47,8 +47,10 @@ One folder holds everything: `--data <folder>`, else `GALATA_HISTORY_DATA`, else
     book_1s/year=/month=/<date>.parquet
     candles_1m/year=/month=/data.parquet     one file per month
     depth/  premium_1m/                      one file per month
+    option_trades/  index/  liquidations/    one file per month (Derive)
     funding/year=/data.parquet               one file per year
     perp_daily/  gaps/                       one file per year
+    settlements/  instruments/               one file per year (Derive)
     _catalog/{exports,ingested,coverage,datasets}.parquet
     views.sql                                one DuckDB view per table
   tradfi/                    another tool's archive: mirrored by backup, otherwise untouched
@@ -69,6 +71,7 @@ galata-history fetch <kind> <venue> <tickers...> --from <date> --to <date> [--da
 | `bybit-linear` | `trades`, `book` | `public.bybit.com`, `quote-saver.bycsi.com` | trades 2020-03-25, book 2023-01-18 |
 | `okx-swap` | `trades` | `static.okx.com` | 2021-11-01 |
 | `hyperliquid-s3` | `candles` (built from fills), with its gaps | `s3://hl-mainnet-node-data`, requester-pays | 2025-03-22 |
+| `derive-xyz` | `trades`, `option_trades`, `candles`, `index`, `funding`, `settlements`, `liquidations`, `instruments` | `api.derive.xyz/v3/public`, no credential | see [Derive](#derive) |
 
 Always size it first:
 
@@ -103,6 +106,58 @@ AWS_PROFILE=hl galata-history fetch candles hyperliquid-s3 BTC ETH HYPE --from 2
 - Progress is written after every day to `<data>/hl_backfill.status`: days done and failed, bytes, and estimated dollars. It never holds a credential.
 - A day with a missing hour or a silence of 10 s or more is `partial`, and is asked again only with `--refetch-absent`.
 
+### Derive
+
+Derive publishes no files, so a day is a query to its public API, paged to its end. No credential is used, and no wallet, subaccount, bidder or transaction hash is kept: the columns written are chosen by name.
+
+| Kind | What a row is | Asked by | From |
+|---|---|---|---|
+| `trades` | one perpetual trade: price, size, the taker's side, the venue's mark and index at the trade | ticker | 2023-12-14 |
+| `option_trades` | one option trade, with its contract read apart: `expiry`, `strike`, `option_type`, and `block` for a trade negotiated off the book | underlying | 2023-12-14 |
+| `candles` | the venue's 1m bar of a perpetual; a minute with no trade has none | ticker | 2023-12-14 |
+| `index` | the index price in bars: 1m from 2025-09-10, 15m before 2025-09-02 (`interval` says which) | underlying | 2023-12-06 |
+| `funding` | the hourly funding rate, stamped at the end of its hour, held a month at a time | ticker | 2026-10-06 18:00 |
+| `settlements` | an option expiry's settlement price | underlying | 2026-10-07 |
+| `liquidations` | one auction, bid and instrument liquidated; the whole venue's, so no ticker is named | venue | 2023-12-19 |
+| `instruments` | the listing as it stands today: perpetuals, options live and expired, spot assets | venue | options expired since 2026-10-07 |
+
+Tickers: ADA, BNB, BTC, CC, DOGE, ETH, HYPE, LINK, LIT, NVDA, PUMP, SOL, VVV, XRP, ZEC. A ticker is the perpetual for `trades`, `candles` and `funding`, and the underlying for `option_trades`, `index` and `settlements`.
+
+```sh
+galata-history fetch trades        derive-xyz BTC ETH --from 2026-12-09 --to 2026-12-10 --dry-run
+galata-history fetch option_trades derive-xyz BTC     --from 2026-12-09 --to 2026-12-10 --dry-run
+galata-history fetch candles       derive-xyz BTC     --from 2026-12-09 --to 2026-12-10 --dry-run
+galata-history fetch index         derive-xyz BTC     --from 2026-12-09 --to 2026-12-10 --dry-run
+galata-history fetch funding       derive-xyz BTC     --from 2026-10-01 --to 2026-11-30 --dry-run
+galata-history fetch settlements   derive-xyz BTC     --from 2026-12-01 --to 2026-12-10 --dry-run
+galata-history fetch liquidations  derive-xyz         --from 2026-12-09 --to 2026-12-10 --dry-run
+galata-history fetch instruments   derive-xyz --dry-run
+```
+
+- **`--dry-run` states requests, not megabytes**, and each dataset's first day. For trades it asks the venue for the row count, one row at a time, and nothing else.
+- **A day is `ok` only when its whole window was read** and the rows read equal the venue's count. A page that fails writes nothing for that day; the next run fetches it whole.
+- **Each trade is one row.** The venue lists a trade twice, once for the maker and once for the taker; the taker's direction is the `aggressor`.
+- **Today is never fetched**, nor a month of funding that is still running.
+- **A day before a dataset's first day** is recorded `absent` without a request.
+- **Paced** at 4 requests a second, one at a time. The venue allows 5 a second per IP and reports its rate limit, like every error, inside an HTTP 200.
+- **No checksum is published.** A refetch that differs from the held day is `mismatch`, and the held day is kept.
+
+What Derive does not serve as history, and so is not here: the order book (`depth` and `book` are refused), implied volatility, greeks, open interest, funding before 2026-10-06, settlement prices and expired options before 2026-10-07. Its own tickers ANT, WTI, XAUT, US100 and US500 are not mapped to a galata key yet, and are refused until they are.
+
+Measured 2026-12-12, BTC, the UTC day 2026-12-10:
+
+| Kind | Rows | Requests | Seconds |
+|---|---|---|---|
+| `trades` | 2,906 | 6 | 8.9 |
+| `option_trades` | 1,264 | 3 | 3.2 |
+| `candles` | 639 | 1 | 1.1 |
+| `index` | 1,440 | 1 | 1.0 |
+| `funding`, October and November 2026 | 1,325 | 2 | 2.1 |
+| `liquidations`, two days | 114 | 2 | 0.8 |
+| `instruments` | 27,858 | 31 | about 10 |
+
+The bars' volume equals the trades' in each of the 639 minutes that traded. `export --full` then `verify` passed on all eight tables.
+
 ### Keeping it current
 
 ```sh
@@ -117,6 +172,7 @@ galata-history fetch update --paid --budget 2    # Hyperliquid too
 - A heavy kind with no recorded rule is named and left alone.
 - A day asked before the venue published it is recorded `absent` and asked again next time.
 - Hyperliquid is left alone without `--paid`, so a routine catch-up never spends money.
+- Derive's `instruments` is taken again as it stands, under today's date.
 
 ## Export
 
@@ -161,6 +217,13 @@ gh.funding(["BTC"], start, end)                # settled funding with its interv
 gh.gaps(["CL"], start, end, venues=["hyperliquid-s3"])
 gh.events(start, end)                          # CPI, jobs and FOMC release instants
 gh.coverage()                                  # first, last and day counts per series
+
+gh.trades(["BTC"], start, end, venues=["derive-xyz"])        # with mark_price and index_price
+gh.option_trades(["BTC"], start, end, expiry="2026-12-25")   # Derive's option trades, one expiry
+gh.index(["BTC"], start, end)                                # Derive's index, 1m or 15m bars
+gh.settlements(["BTC"], start, end)                          # option settlement prices
+gh.liquidations(None, start, end)                            # liquidation auctions, every underlying
+gh.instruments(["BTC"], instrument_type="option")            # the latest listing held
 ```
 
 Readers return a polars `LazyFrame` (or a DuckDB relation with `engine="duckdb"`). They never open a socket and never write. A candle is known at `close_ts`, and `as_of=` filters on it. No frame has a receipt time: an archive has none, and none is made up.
@@ -172,6 +235,24 @@ cd ~/marketdata
 duckdb -c ".read crypto/views.sql" -c "SELECT venue, key, count(*) FROM trades GROUP BY ALL"
 ```
 
+## Backup
+
+```sh
+galata-history backup --dry-run --to "/Volumes/User Homes/sercan/market-data"    # each file to copy, with its size
+galata-history backup --to "/Volumes/User Homes/sercan/market-data"
+```
+
+Or set the folder once, `export GALATA_HISTORY_BACKUP="/Volumes/User Homes/sercan/market-data"`, and run `galata-history backup`.
+
+The backup mirrors the data folder (`reference/`, `crypto/`, `tradfi/` and the status file) as plain files, readable where they land: `cd` to the backup and `duckdb -c ".read crypto/views.sql"` works there too.
+
+- **Mount the share first.** In Finder: Go, Connect to Server, `smb://FS6806X-761B._smb._tcp.local/User Homes`. A destination under `/Volumes` whose volume is not mounted is refused, so a backup is never written to a folder left on the local disk.
+- **The folder must exist.** Create `market-data` on the share once by hand; a mistyped path is refused, never filled.
+- **Verified first.** `verify` runs before anything is copied, and a mismatch stops the backup. `--no-verify` skips it.
+- **Nothing is deleted** at the backup, so a mistake here cannot erase the copy. `--prune` removes only files under `crypto/` that an `export --full` no longer writes; `reference/` and `tradfi/` are never pruned.
+- **Only what changed is copied**, by size and modification time, so a second run copies nothing.
+- `.DS_Store`, `._*`, lock files and temporary files are never copied.
+
 ## Development
 
 ```sh
@@ -180,7 +261,7 @@ uv run ruff check
 uv run pytest -q
 ```
 
-No test asks a venue: each serves a fixture archive written in the test. The fetch and export code was lifted from `galata-research` at commit `0a22ca7`, where its measurements and history are.
+No test asks a venue: each serves a fixture archive written in the test, and Derive's are its recorded answers with every address replaced. The fetch and export code was lifted from `galata-research` at commit `0a22ca7`, where its measurements and history are.
 
 ## Licence
 

@@ -16,7 +16,7 @@ import pytest
 import galata_history
 from galata_history import Refused
 from galata_history.archive import _catalog, _root, _tables, export
-from galata_history.reference import _hyperliquid, _instruments, _manifest, _sources
+from galata_history.reference import _derive, _hyperliquid, _instruments, _manifest, _sources
 
 HL = _instruments.HYPERLIQUID
 
@@ -170,9 +170,11 @@ def every_venue_has_a_ccy():
 
 
 def every_store_kind_has_a_table():
-    assert set(_tables.BY_KIND) == set(_sources.SCHEMAS) | {_instruments.GAPS}
+    assert set(_tables.BY_KIND) == set(_sources.SCHEMAS) | {_instruments.GAPS} | set(_derive.SCHEMAS)
+    assert set(_tables.BY_KIND) == set(_instruments.KINDS) | {_instruments.GAPS}
     assert [t.name for t in _tables.TABLES] == [
         "trades", "book_1s", "candles_1m", "depth", "premium_1m", "funding", "perp_daily", "gaps",
+        "option_trades", "index", "settlements", "liquidations", "instruments",
     ]  # fmt: skip
 
 

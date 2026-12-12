@@ -1,0 +1,1 @@
+{"error": {"code": -32602, "message": "Invalid params", "data": "Invalid params: period must be one of 60, 300, 900, 1800, 3600, 14400, 28800, 86400, 604800"}}

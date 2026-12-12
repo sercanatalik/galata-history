@@ -753,6 +753,11 @@ def run_update(dry_run: bool = False, say=print, today: date | None = None, *, p
         if venue == _instruments.HYPERLIQUID:
             paid_tickers[ticker] = held
             continue
+        if kind == "instruments":
+            # A listing is a snapshot, not a day's events: it is taken again, as it stands now.
+            say(f"{name}: the listing as it stands now")
+            code |= run([kind, venue] + dry, say)
+            continue
         first = held + timedelta(days=1)
         if kind in _instruments.MONTHLY:
             # A month is published once it has ended: the month after the last held, through last month.
@@ -807,8 +812,17 @@ def run(argv: list[str] | None = None, say=print) -> int:
         asked = _update_parser().parse_args(argv[1:])
         return run_update(asked.dry_run, say, paid=asked.paid, budget=asked.budget)
     args = _parser().parse_args(argv)
-    if args.to < getattr(args, "from"):
+    first, last = getattr(args, "from"), args.to
+    if first is not None and last is not None and last < first:
         raise Refused("--to is before --from")
+    if args.venue == _instruments.DERIVE:
+        from . import derive
+
+        return derive.run(args, say)
+    if args.kind not in _instruments.ARCHIVE_KINDS:
+        raise Refused(f"{args.kind} is {_instruments.DERIVE}'s alone: {args.venue} publishes no {args.kind} archive")
+    if first is None or last is None:
+        raise Refused("--from and --to are required: the first and last UTC day, inclusive")
     if args.venue != _instruments.HYPERLIQUID and (args.budget is not None or args.newest_first):
         raise Refused(f"--budget and --newest-first are for {_instruments.HYPERLIQUID}, the venue whose bucket bills the requester")
     if args.budget is not None and args.budget <= 0:
@@ -933,11 +947,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true", help="every USDT perpetual the archive lists (binance-um, monthly kinds)")
     p.add_argument(
         "--from",
-        required=True,
         type=date.fromisoformat,
         help="first UTC day, inclusive",
     )
-    p.add_argument("--to", required=True, type=date.fromisoformat, help="last UTC day, inclusive")
+    p.add_argument("--to", type=date.fromisoformat, help="last UTC day, inclusive")
     p.add_argument("--days", help="comma-separated UTC days, instead of every day")
     p.add_argument("--sample", help="weekly:<mon..sun>, monthly:<mon..sun> (the first of the month) or every:<n>, instead of every day")
     p.add_argument("--dry-run", action="store_true", help="state days and bytes; download nothing")

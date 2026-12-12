@@ -1,0 +1,15 @@
+{
+ "id": "00000000-0000-0000-0000-000000000000",
+ "result": [
+  {
+   "open_price": "50210.2",
+   "high_price": "50210.2",
+   "low_price": "50147.3",
+   "close_price": "50147.3",
+   "volume_usd": "16142.1134812216639975",
+   "volume_contracts": "0.3215",
+   "timestamp": 1796860980,
+   "timestamp_bucket": 1796860980
+  }
+ ]
+}

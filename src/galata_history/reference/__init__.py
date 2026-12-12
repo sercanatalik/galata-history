@@ -22,14 +22,14 @@ module (`galata_history.reference.fetch`, run as `galata-history fetch`).
 """
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import polars as pl
 
 from .. import _scan, utils
 from .._errors import Refused
-from . import _hyperliquid, _manifest, _sources
-from ._instruments import DAY_ENDS_EARLY, HYPERLIQUID, INSTRUMENTS, KINDS, MONTHLY, VENUES
+from . import _derive, _hyperliquid, _manifest, _sources
+from ._instruments import DAY_ENDS_EARLY, DERIVE, HYPERLIQUID, INSTRUMENTS, KINDS, MONTHLY, VENUES
 from ._root import root
 
 __all__ = [
@@ -45,12 +45,20 @@ __all__ = [
     "funding",
     "funding_hours",
     "gaps",
+    "index",
+    "instruments",
+    "liquidations",
+    "option_trades",
     "premium",
+    "settlements",
     "root",
     "trades",
 ]
 
 _OUT = {kind: {c: t for c, t in schema.items() if c != "rpi"} for kind, schema in _sources.SCHEMAS.items()}
+_OUT |= {kind: _derive.SCHEMAS[kind] for kind in ("option_trades", "index", "settlements", "liquidations")}
+# The kinds whose row is a bar, known at its close.
+_BARS = ("candles", "premium", "daily", "index")
 
 
 def trades(
@@ -75,11 +83,101 @@ def trades(
       millisecond; `size` is in BTC or ETH, not OKX's contracts. Its
       Enhanced Liquidity Program fills count as `rpi`: like Bybit's, they
       took liquidity only retail takers could reach.
+    - **derive-xyz** rows are a perpetual's single trades under the venue's
+      `trade_id`, to the millisecond, with the taker's side as `aggressor`.
+      Asking for this venue gives every row `mark_price` and `index_price`,
+      the venue's mark and the index at the trade, null on the others.
     """
     lf = _load("trades", tickers, start, end, venues, as_of)
     if isinstance(lf, pl.LazyFrame) and rpi is not None:
         lf = lf.filter(pl.col("rpi").fill_null(False) == rpi)
-    return _finish(lf, "trades", engine)
+    schema = {c: t for c, t in _derive.TRADES.items() if c != "rpi"} if _asks(venues, DERIVE) else None
+    return _finish(lf, "trades", engine, schema)
+
+
+def option_trades(tickers, start, end, *, expiry=None, venues=None, as_of=None, engine: str = "polars"):
+    """Derive's option trades with `ts` in `[start, end)`, by underlying: one row per trade.
+
+    Each row has its contract (`symbol`) and that contract read apart:
+    `expiry` (the day; expiry is at 08:00 UTC), `strike` and `option_type`
+    (`call` or `put`). `price` is the premium in USDC per unit of the
+    underlying, `size` is in the underlying, `aggressor` is the taker's
+    side, and `block` marks a trade negotiated off the book. `mark_price`
+    and `index_price` are the venue's, at the trade. `expiry=` keeps one
+    expiry day, or several.
+
+    The venue serves no implied volatility, greeks or open interest
+    history: none is here, and none is derived.
+    """
+    lf = _load("option_trades", tickers, start, end, venues, as_of)
+    if isinstance(lf, pl.LazyFrame) and expiry is not None:
+        days = [expiry] if isinstance(expiry, (str, date)) else list(expiry)
+        lf = lf.filter(pl.col("expiry").is_in([date.fromisoformat(d) if isinstance(d, str) else d for d in days]))
+    return _finish(lf, "option_trades", engine)
+
+
+def index(tickers, start, end, *, venues=None, as_of=None, engine: str = "polars"):
+    """Derive's index price in bars with `ts` in `[start, end)`, known at `close_ts`.
+
+    `interval` is each bar's width. It is `1m` from 2025-09-10; before
+    2025-09-02 the venue observed its index every 15 minutes, and those days
+    are `15m` bars, never spread across minutes. The index is what the
+    venue's perpetuals fund against and its options settle to.
+    """
+    return _finish(_load("index", tickers, start, end, venues, as_of), "index", engine)
+
+
+def settlements(tickers, start, end, *, venues=None, as_of=None, engine: str = "polars"):
+    """Derive's option settlement prices: one row per expiry with `ts`, the expiry instant, in `[start, end)`.
+
+    The venue states them from 2026-10-07 on; an earlier expiry has none.
+    """
+    return _finish(_load("settlements", tickers, start, end, venues, as_of), "settlements", engine)
+
+
+def liquidations(tickers, start, end, *, venues=None, as_of=None, engine: str = "polars"):
+    """Derive's liquidation auctions that began in `[start, end)`: one row per auction, bid and instrument liquidated.
+
+    `ts` and `end_ts` bound the auction; `bid_n` and `bid_ts` are one bid in
+    it, with the share of the portfolio it took (`percent_liquidated`) and
+    what was paid. `symbol` and `amount` are one instrument that bid took,
+    signed, and `ticker` its underlying; a cash balance is a row too
+    (`USDC`). `tickers` keeps the rows of those underlyings, `None` all.
+    `auction_id` is a hash: the venue's id names an account, and no account
+    is kept.
+    """
+    lf = _load("liquidations", None, start, end, venues, as_of)
+    if isinstance(lf, pl.LazyFrame) and tickers is not None:
+        lf = lf.filter(pl.col("ticker").is_in([tickers] if isinstance(tickers, str) else list(tickers)))
+    return _finish(lf, "liquidations", engine)
+
+
+def instruments(tickers=None, *, instrument_type=None, as_of=None, venues=None) -> pl.DataFrame:
+    """Derive's instrument definitions, from the latest listing held, or the latest read on or before the day `as_of`.
+
+    One row per instrument: perpetuals, options live and expired (`expiry`,
+    `strike`, `option_type`, and `settlement_price` once settled) and spot
+    assets. `instrument_type` keeps `perp`, `option` or `erc20`. A listing
+    is a snapshot: `as_of` on each row is the UTC day it was read, and an
+    option that expired before 2026-10-07 is in none.
+    """
+    store = root()
+    m = _manifest.read(store).filter((pl.col("kind") == "instruments") & pl.col("status").is_in(_manifest.HELD))
+    if m.is_empty():
+        raise Refused(f"the reference store {store} holds no instruments; fetch them with galata-history fetch instruments {DERIVE}")
+    m = m.filter(pl.col("venue").is_in(_names(venues, sorted(m["venue"].unique()), "instruments venue")))
+    if as_of is not None:
+        m = m.filter(pl.col("date") <= _scan._day(utils.instant("as_of", as_of)))
+    frames = []
+    for (venue,), held in m.group_by("venue"):
+        latest = held.sort("date").row(-1, named=True)
+        frames.append(pl.read_parquet(_manifest.day_path(store, "instruments", venue, latest["ticker"], latest["date"])))
+    out = pl.concat(frames) if frames else pl.DataFrame(schema=_derive.INSTRUMENTS)
+    if tickers is not None:
+        out = out.filter(pl.col("ticker").is_in([tickers] if isinstance(tickers, str) else list(tickers)))
+    if instrument_type is not None:
+        out = out.filter(pl.col("instrument_type") == instrument_type)
+    return out.sort("venue", "instrument_type", "symbol")
 
 
 def depth(tickers, start, end, *, venues=None, as_of=None, engine: str = "polars"):
@@ -114,8 +212,11 @@ def candles(tickers, start, end, *, venues=None, as_of=None, engine: str = "pola
       `high_all` and `low_all` keep them. A minute in one of its gaps
       (`gaps`) has no bar. Asking for this venue gives every row those
       columns, null on Binance's.
+    - **derive-xyz**: the venue's own bars of a perpetual, one per minute
+      that traded, so a quiet minute has none. They add `notional` and
+      state no `trade_count`.
     """
-    schema = _hyperliquid.CANDLES if _asks(venues, HYPERLIQUID) else None
+    schema = _hyperliquid.CANDLES if _asks(venues, HYPERLIQUID) else _derive.CANDLES if _asks(venues, DERIVE) else None
     return _finish(_load("candles", tickers, start, end, venues, as_of), "candles", engine, schema)
 
 
@@ -215,6 +316,11 @@ def funding(tickers, start, end, *, venues=None, as_of=None, engine: str = "pola
     receives it. Known at `ts`: the settlement is the rate that was charged.
     The archive publishes a month only once it has ended, so the current
     month is absent until then.
+
+    **derive-xyz** funding accrues continuously. Its rows are the venue's
+    hourly rate, each stamped at the end of its hour with
+    `interval_hours = 1`, from 2026-10-06 18:00 UTC; the venue serves none
+    earlier.
     """
     return _finish(_load("funding", tickers, start, end, venues, as_of), "funding", engine)
 
@@ -319,7 +425,7 @@ def _load(kind, tickers, start, end, venues, as_of) -> pl.LazyFrame | None:
     )
     if bound is not None:
         # A bar is known at its close, a snapshot or an execution at its time.
-        known = "close_ts" if kind in ("candles", "premium", "daily") else "ts"
+        known = "close_ts" if kind in _BARS else "ts"
         lf = lf.filter(pl.col(known) <= at(bound))
     return lf
 

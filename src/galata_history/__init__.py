@@ -27,7 +27,12 @@ from .reference import (
     funding,
     funding_hours,
     gaps,
+    index,
+    instruments,
+    liquidations,
+    option_trades,
     premium,
+    settlements,
     trades,
 )
 
@@ -45,7 +50,12 @@ __all__ = [
     "funding",
     "funding_hours",
     "gaps",
+    "index",
+    "instruments",
+    "liquidations",
+    "option_trades",
     "premium",
     "reference",
+    "settlements",
     "trades",
 ]

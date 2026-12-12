@@ -1,0 +1,75 @@
+{
+ "id": "00000000-0000-0000-0000-000000000000",
+ "result": {
+  "instruments": [
+   {
+    "instrument_type": "option",
+    "instrument_name": "BTC-20261212-55000-P",
+    "risk_universe_id": 1,
+    "scheduled_activation": 1796716800,
+    "scheduled_deactivation": 1797062340,
+    "is_active": false,
+    "tick_size": "1",
+    "minimum_amount": "0.01",
+    "maximum_amount": "1000",
+    "amount_step": "0.00001",
+    "mark_price_fee_rate_cap": "0.125",
+    "maker_fee_rate": "0.0001",
+    "taker_fee_rate": "0.0003",
+    "base_fee": "0.5",
+    "base_currency": "BTC",
+    "quote_currency": "USDC",
+    "option_details": {
+     "index": "BTC-USD",
+     "expiry": 1797062400,
+     "strike": "55000",
+     "option_type": "P",
+     "settlement_price": "47508.735996237768"
+    },
+    "perp_details": null,
+    "erc20_details": null,
+    "base_asset_address": "0x0000000000000000000000000000000000000000",
+    "base_asset_sub_id": "23622320128001797062400",
+    "pro_rata_fraction": "0.8",
+    "fifo_min_allocation": "1",
+    "pro_rata_amount_step": "0.001"
+   },
+   {
+    "instrument_type": "option",
+    "instrument_name": "BTC-20261212-55000-C",
+    "risk_universe_id": 1,
+    "scheduled_activation": 1796716800,
+    "scheduled_deactivation": 1797062340,
+    "is_active": false,
+    "tick_size": "1",
+    "minimum_amount": "0.01",
+    "maximum_amount": "1000",
+    "amount_step": "0.00001",
+    "mark_price_fee_rate_cap": "0.125",
+    "maker_fee_rate": "0.0001",
+    "taker_fee_rate": "0.0003",
+    "base_fee": "0.5",
+    "base_currency": "BTC",
+    "quote_currency": "USDC",
+    "option_details": {
+     "index": "BTC-USD",
+     "expiry": 1797062400,
+     "strike": "55000",
+     "option_type": "C",
+     "settlement_price": "47508.735996237768"
+    },
+    "perp_details": null,
+    "erc20_details": null,
+    "base_asset_address": "0x0000000000000000000000000000000000000000",
+    "base_asset_sub_id": "39614104879452296798569037568",
+    "pro_rata_fraction": "0.8",
+    "fifo_min_allocation": "1",
+    "pro_rata_amount_step": "0.001"
+   }
+  ],
+  "pagination": {
+   "num_pages": 1,
+   "count": 2
+  }
+ }
+}

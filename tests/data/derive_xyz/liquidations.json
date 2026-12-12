@@ -1,0 +1,104 @@
+{
+ "id": "00000000-0000-0000-0000-000000000000",
+ "result": {
+  "auctions": [
+   {
+    "auction_id": "1-1796833478",
+    "auction_type": "solvent",
+    "bids": [
+     {
+      "amounts_liquidated": {
+       "BTC-20261210-50000-C": "0.01",
+       "BTC-20261211-43000-C": "0.06",
+       "BTC-20261211-44000-C": "0.02",
+       "BTC-20261212-50000-C": "0.0364",
+       "BTC-20261213-50000-C": "0.0459534",
+       "DRV": "-7.356721",
+       "ETH-PERP": "-0.0000073",
+       "USDC": "-1552.952759990546"
+      },
+      "bidder_id": 2,
+      "operation_id": "00000000-0000-0000-0000-000000000000",
+      "cash_received": "739.900876513828",
+      "discount_pnl": "0",
+      "percent_liquidated": "0.01",
+      "positions_realized_pnl": {},
+      "positions_realized_pnl_excl_fees": {},
+      "realized_pnl": "0",
+      "realized_pnl_excl_fees": "0",
+      "risk_universe_id": 1,
+      "timestamp": 1796833479000,
+      "tx_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "unit_price": "73990.087651382835"
+     },
+     {
+      "amounts_liquidated": {
+       "BTC-20261210-50000-C": "0.0099",
+       "BTC-20261211-43000-C": "0.0594",
+       "BTC-20261211-44000-C": "0.0198",
+       "BTC-20261212-50000-C": "0.036036",
+       "BTC-20261213-50000-C": "0.045493866",
+       "DRV": "-7.28315379",
+       "ETH-PERP": "-0.000007227",
+       "USDC": "-1537.423242162887"
+      },
+      "bidder_id": 2,
+      "operation_id": "00000000-0000-0000-0000-000000000000",
+      "cash_received": "738.414041148648",
+      "discount_pnl": "0",
+      "percent_liquidated": "0.01",
+      "positions_realized_pnl": {},
+      "positions_realized_pnl_excl_fees": {},
+      "realized_pnl": "0",
+      "realized_pnl_excl_fees": "0",
+      "risk_universe_id": 1,
+      "timestamp": 1796833492000,
+      "tx_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "unit_price": "73841.404114864809"
+     }
+    ],
+    "end_timestamp": 1796833596000,
+    "fee": "1106.18536385141",
+    "risk_universe_id": 1,
+    "start_timestamp": 1796833478000,
+    "subaccount_id": 1,
+    "tx_hash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   {
+    "auction_id": "1-1796827540",
+    "auction_type": "solvent",
+    "bids": [
+     {
+      "amounts_liquidated": {
+       "ETH": "0.0037781",
+       "USDC": "-7.513856082484"
+      },
+      "bidder_id": 2,
+      "operation_id": "00000000-0000-0000-0000-000000000000",
+      "cash_received": "1.216244098681",
+      "discount_pnl": "0",
+      "percent_liquidated": "1",
+      "positions_realized_pnl": {},
+      "positions_realized_pnl_excl_fees": {},
+      "realized_pnl": "0",
+      "realized_pnl_excl_fees": "0",
+      "risk_universe_id": 1,
+      "timestamp": 1796828725000,
+      "tx_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "unit_price": "1.216244098681"
+     }
+    ],
+    "end_timestamp": 1796828725000,
+    "fee": "0.199543531928",
+    "risk_universe_id": 1,
+    "start_timestamp": 1796827540000,
+    "subaccount_id": 1,
+    "tx_hash": "0x0000000000000000000000000000000000000000000000000000000000000000"
+   }
+  ],
+  "pagination": {
+   "num_pages": 1,
+   "count": 2
+  }
+ }
+}

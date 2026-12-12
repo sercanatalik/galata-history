@@ -1,0 +1,37 @@
+{
+ "id": "00000000-0000-0000-0000-000000000000",
+ "result": {
+  "funding_rate_history": [
+   {
+    "timestamp": 1796860800000,
+    "risk_universe_id": 1,
+    "currency": "BTC",
+    "open": "-0.000007846",
+    "high": "0.000005492",
+    "low": "-0.000017946",
+    "close": "-0.000002069",
+    "funding_rate": "-0.000002069"
+   },
+   {
+    "timestamp": 1796864400000,
+    "risk_universe_id": 1,
+    "currency": "BTC",
+    "open": "-0.000004316",
+    "high": "-0.000003259",
+    "low": "-0.000028155",
+    "close": "-0.000024518",
+    "funding_rate": "-0.000024518"
+   },
+   {
+    "timestamp": 1796868000000,
+    "risk_universe_id": 1,
+    "currency": "BTC",
+    "open": "-0.000028539",
+    "high": "-0.000012312",
+    "low": "-0.000028539",
+    "close": "-0.000012312",
+    "funding_rate": "-0.000012312"
+   }
+  ]
+ }
+}

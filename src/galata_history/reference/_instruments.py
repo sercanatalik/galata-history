@@ -96,12 +96,21 @@ from datetime import UTC, date, datetime, timedelta
 
 from .._errors import Refused
 
-VENUES = ("binance-um", "bybit-linear", "okx-swap", "hyperliquid-s3")
+VENUES = ("binance-um", "bybit-linear", "okx-swap", "hyperliquid-s3", "derive-xyz")
 # The venue built from fills rather than fetched as files: one pass over an hour serves every ticker.
 HYPERLIQUID = "hyperliquid-s3"
 # The store's kind for a venue's own hours missing or unreadable, written beside its candles.
 GAPS = "gaps"
-KINDS = ("trades", "depth", "book", "candles", "funding", "premium", "daily")
+# The venue read from its public API rather than from files: a day is a query, paged to its end (`derive`).
+DERIVE = "derive-xyz"
+KINDS = ("trades", "depth", "book", "candles", "funding", "premium", "daily", "option_trades", "index", "settlements", "liquidations", "instruments")
+# The kinds only Derive has, and the two of them that are the venue's own, not a ticker's.
+# The kinds a venue publishes as files.
+ARCHIVE_KINDS = ("trades", "depth", "book", "candles", "funding", "premium", "daily")
+DERIVE_KINDS = ("trades", "option_trades", "candles", "index", "funding", "settlements", "liquidations", "instruments")
+VENUE_WIDE = frozenset({"liquidations", "instruments"})
+# The ticker a venue-wide day is held under in the manifest.
+ALL = "ALL"
 # Kinds archived one file per month, held under the month's first day.
 MONTHLY = frozenset({"funding", "daily"})
 # Kinds whose files are a few kilobytes: fetched with more parallel requests.
@@ -151,6 +160,27 @@ INSTRUMENTS: dict[tuple[str, str], Instrument] = {
     (HYPERLIQUID, "BABA"): Instrument("xyz:BABA", date(2026, 1, 15)),
     (HYPERLIQUID, "SPCX"): Instrument("xyz:SPCX", date(2026, 5, 17)),
     (HYPERLIQUID, "ANT"): Instrument("xyz:ANT", date(2026, 10, 26)),
+    # Derive, MEASURED 2026-12-12 from `public/get_all_instruments`: each perpetual under its base asset,
+    # listed on its `scheduled_activation` day (BTC and ETH carry their v2 listing, 2023-12-06). The
+    # ticker is also the currency its options, index and settlements are asked by.
+    # Left out, each for the owner to map: ANT, WTI, XAUT, US100 and US500. Galata already has keys that
+    # may or may not be the same assets (ANT, CL, GOLD, XYZ100, SP500), and a guess would join two series
+    # that are not one. NVDA's activation is 0 at the venue; its index begins 2026-11-04.
+    (DERIVE, "BTC"): Instrument("BTC-PERP", date(2023, 12, 6)),
+    (DERIVE, "ETH"): Instrument("ETH-PERP", date(2023, 12, 6)),
+    (DERIVE, "SOL"): Instrument("SOL-PERP", date(2024, 4, 28)),
+    (DERIVE, "DOGE"): Instrument("DOGE-PERP", date(2024, 4, 28)),
+    (DERIVE, "BNB"): Instrument("BNB-PERP", date(2024, 10, 10)),
+    (DERIVE, "LINK"): Instrument("LINK-PERP", date(2024, 11, 4)),
+    (DERIVE, "XRP"): Instrument("XRP-PERP", date(2024, 11, 4)),
+    (DERIVE, "HYPE"): Instrument("HYPE-PERP", date(2025, 10, 28)),
+    (DERIVE, "ADA"): Instrument("ADA-PERP", date(2026, 3, 21)),
+    (DERIVE, "ZEC"): Instrument("ZEC-PERP", date(2026, 6, 4)),
+    (DERIVE, "CC"): Instrument("CC-PERP", date(2026, 6, 4)),
+    (DERIVE, "LIT"): Instrument("LIT-PERP", date(2026, 9, 14)),
+    (DERIVE, "PUMP"): Instrument("PUMP-PERP", date(2026, 9, 14)),
+    (DERIVE, "VVV"): Instrument("VVV-PERP", date(2026, 9, 14)),
+    (DERIVE, "NVDA"): Instrument("NVDA-PERP", date(2026, 11, 4)),
 }
 
 # Which prefix each instant of trade time is read from: the last prefix whose cut is at or before it.
@@ -190,6 +220,16 @@ ARCHIVE_FROM: dict[tuple[str, str], date] = {
     ("bybit-linear", "book"): date(2023, 1, 18),
     ("okx-swap", "trades"): date(2021, 11, 1),
     (HYPERLIQUID, "candles"): date(2025, 3, 22),
+    # Derive, MEASURED 2026-12-12, the earliest row each method returns for BTC and ETH. The v3 cutover
+    # (2026-10-06/07) kept trades, bars, the index and liquidations from v2, and nothing earlier of
+    # funding, settlement prices or expired instruments.
+    (DERIVE, "trades"): date(2023, 12, 14),
+    (DERIVE, "option_trades"): date(2023, 12, 14),
+    (DERIVE, "candles"): date(2023, 12, 14),
+    (DERIVE, "index"): date(2023, 12, 6),
+    (DERIVE, "funding"): date(2026, 10, 1),  # the month holding its first hour, 2026-10-06 18:00
+    (DERIVE, "settlements"): date(2026, 10, 7),
+    (DERIVE, "liquidations"): date(2023, 12, 19),
 }
 
 # How far a venue's archive day ends before the UTC day of the same date:
