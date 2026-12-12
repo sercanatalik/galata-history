@@ -238,15 +238,15 @@ duckdb -c ".read crypto/views.sql" -c "SELECT venue, key, count(*) FROM trades G
 ## Backup
 
 ```sh
-galata-history backup --dry-run --to "/Volumes/User Homes/sercan/market-data"    # each file to copy, with its size
-galata-history backup --to "/Volumes/User Homes/sercan/market-data"
+galata-history backup --dry-run --to "/Volumes/<share>/market-data"    # each file to copy, with its size
+galata-history backup --to "/Volumes/<share>/market-data"
 ```
 
-Or set the folder once, `export GALATA_HISTORY_BACKUP="/Volumes/User Homes/sercan/market-data"`, and run `galata-history backup`.
+Or set the folder once, `export GALATA_HISTORY_BACKUP="/Volumes/<share>/market-data"`, and run `galata-history backup`.
 
 The backup mirrors the data folder (`reference/`, `crypto/`, `tradfi/` and the status file) as plain files, readable where they land: `cd` to the backup and `duckdb -c ".read crypto/views.sql"` works there too.
 
-- **Mount the share first.** In Finder: Go, Connect to Server, `smb://FS6806X-761B._smb._tcp.local/User Homes`. A destination under `/Volumes` whose volume is not mounted is refused, so a backup is never written to a folder left on the local disk.
+- **Mount the share first.** In Finder: Go, Connect to Server, `smb://<your NAS>/<share>`. A destination under `/Volumes` whose volume is not mounted is refused, so a backup is never written to a folder left on the local disk.
 - **The folder must exist.** Create `market-data` on the share once by hand; a mistyped path is refused, never filled.
 - **Verified first.** `verify` runs before anything is copied, and a mismatch stops the backup. `--no-verify` skips it.
 - **Nothing is deleted** at the backup, so a mistake here cannot erase the copy. `--prune` removes only files under `crypto/` that an `export --full` no longer writes; `reference/` and `tradfi/` are never pruned.
