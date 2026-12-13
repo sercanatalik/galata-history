@@ -29,9 +29,15 @@ a socket.
   the day's gaps (`run_hyperliquid`). The bucket bills the requester, so it
   is signed (`Signer`: botocore's credential chain, the `[hyperliquid]`
   extra), always on declared days, and `--dry-run` and the refusal state the
-  files, bytes and dollars. A `partial` day (an hour a gap) is asked again
-  only with `--refetch-absent`; an hour file whose bytes changed since it
-  was read makes the day `mismatch`, and the held day is kept.
+  files, bytes and dollars still to download.
+- **Its hour files are kept** (`_raw`): each download lands under the
+  store's `raw/hyperliquid-s3/` at the bucket's key, with its row in the
+  object ledger, and a day is built from disk. A held file is never asked
+  for again, so another ticker of a day already fetched, or a day rebuilt,
+  sends no request and needs no credentials. A `partial` day (an hour a
+  gap) asks for its missing hours again only with `--refetch-absent`; an
+  hour file whose bytes changed, in the bucket on `--refetch` or on disk,
+  makes the day `mismatch`, and the held day is kept.
 """
 
 import argparse
@@ -52,7 +58,7 @@ import polars as pl
 
 from .. import _data
 from .._errors import Refused
-from . import _events, _hyperliquid, _instruments, _manifest, _root, _sources
+from . import _events, _hyperliquid, _instruments, _manifest, _raw, _root, _sources
 
 # s3-ap-northeast-1.amazonaws.com is the bucket behind data.binance.vision, asked only for its listing.
 HOSTS = ("data.binance.vision", "s3-ap-northeast-1.amazonaws.com", "public.bybit.com", "quote-saver.bycsi.com", "static.okx.com")
@@ -204,6 +210,25 @@ def _signer() -> Signer:
     return Signer()
 
 
+class _LazySigner:
+    """The run's signer, made at its first request: a run built wholly from held files asks for no credentials."""
+
+    def __init__(self):
+        self._made = None
+
+    def _real(self):
+        if self._made is None:
+            self._made = _signer()
+        return self._made
+
+    @property
+    def profile(self) -> str:
+        return getattr(self._real(), "profile", "?")
+
+    def __call__(self, method: str, url: str) -> dict[str, str]:
+        return self._real()(method, url)
+
+
 def s3(path: str, sign, method: str = "GET") -> Response:
     """One signed request to the bucket: a key, or `?list-type=2&prefix=...`, only under the three prefixes."""
     asked = urllib.parse.parse_qs(path[1:]).get("prefix", [""])[0] if path.startswith("?") else path
@@ -258,12 +283,19 @@ def estimate(files: int, size: int, lists: int = 0) -> float:
 
 
 def run_hyperliquid(args, say) -> int:
-    """`galata-history fetch candles hyperliquid-s3 TICKER...`: each day's hour files read once, into every ticker's 1m bars.
+    """`galata-history fetch candles hyperliquid-s3 TICKER...`: each day's hour files, kept and read once.
+
+    A day's hour files are first made **held** (`_hold`: downloaded into the
+    store's raw folder, each with its row in the object ledger), then the
+    day is **built** from disk (`_build_hyperliquid_day`). A file already
+    held is never asked for again, so a ticker added later, or a day
+    rebuilt, costs nothing; only `--refetch` downloads a held file again,
+    to compare it.
 
     A day is held per ticker in the manifest, `ok` or `partial` (some hour a
-    gap, stated under `kind=gaps`), and its files in the object ledger. A
-    `partial` or `absent` day is asked again only with `--refetch-absent`;
-    the hours the archive lacked are not paid for twice by accident.
+    gap, stated under `kind=gaps`). A `partial` or `absent` day is asked
+    again only with `--refetch-absent`; the hours the archive lacked are not
+    paid for twice by accident.
     """
     venue = _instruments.HYPERLIQUID
     if args.kind != "candles":
@@ -276,6 +308,7 @@ def run_hyperliquid(args, say) -> int:
     store, _ = _root.resolve()
     _refuse_inside_the_record(store)
     held = {(r["ticker"], r["date"]): r for r in _manifest.read(store).filter(pl.col("venue") == venue).iter_rows(named=True)}
+    ledger = {r["key"]: r for r in _manifest.read_objects(store).iter_rows(named=True)}
 
     start = max(getattr(args, "from"), min(listed.values()))
     if getattr(args, "from") < start:
@@ -297,18 +330,33 @@ def run_hyperliquid(args, say) -> int:
                 asked.append(t)
         return asked
 
+    def to_ask(day: date) -> list[str]:
+        """The day's keys the bucket is asked for: those not held, and not known to be missing."""
+        out = []
+        for k in _hyperliquid.keys(day):
+            if args.refetch:
+                out.append(k)
+            elif _raw.held(store, venue, k, ledger):
+                continue
+            elif (row := ledger.get(k)) is not None and row["status"] == _raw.ABSENT and not args.refetch_absent:
+                continue
+            else:
+                out.append(k)
+        return out
+
     work = [(d, w) for d in (days if chosen is None else chosen) if (w := wanted(d))]
     if args.newest_first:
         work.reverse()
     skipped = sum(len(args.tickers) for d in (days if chosen is None else chosen)) - sum(len(w) for _, w in work)
-    sign = _signer()
+    sign = _LazySigner()
     listings: dict[str, dict[str, tuple[int, str]]] = {}
     lists = 0
 
-    def held_files(day: date) -> dict[str, tuple[int, str]]:
+    def listed(keys: list[str]) -> dict[str, tuple[int, str]]:
+        """Those of `keys` the bucket lists, with their size and ETag; each folder is listed once a run."""
         nonlocal lists
         out = {}
-        for k in _hyperliquid.keys(day):
+        for k in keys:
             folder = k.rsplit("/", 1)[0] + "/"
             if folder not in listings:
                 listings[folder], calls = s3_listing(folder, sign)
@@ -317,11 +365,15 @@ def run_hyperliquid(args, say) -> int:
                 out[k] = listings[folder][k]
         return out
 
+    def plan_spend() -> tuple[dict[date, dict[str, tuple[int, str]]], Spend]:
+        # A day's last hour spills into the next day's first file: a file two days share is counted once.
+        sizes = {d: listed(to_ask(d)) for d, _ in work}
+        union = {k: v for s in sizes.values() for k, v in s.items()}
+        return sizes, Spend(len(union), sum(b for b, _ in union.values()), lists)
+
     if chosen is None or args.dry_run:
-        sizes = {d: held_files(d) for d, _ in work}
-        files = sum(len(s) for s in sizes.values())
-        size = sum(b for s in sizes.values() for b, _ in s.values())
-        cost = estimate(files, size, lists)
+        sizes, total = plan_spend()
+        files, size, cost = total.files, total.size, total.usd
         if chosen is None and work:
             raise Refused(
                 f"{venue} is fetched on declared days only: {len(work)} days need {files:,} hour files, "
@@ -330,7 +382,9 @@ def run_hyperliquid(args, say) -> int:
             )
         for day, tickers in work:
             s = sizes[day]
-            say(f"{day} candles {venue} {', '.join(tickers)}: {len(s)} files, {sum(b for b, _ in s.values()) / 1e6:,.1f} MB")
+            have = sum(_raw.held(store, venue, k, ledger) for k in _hyperliquid.keys(day)) if not args.refetch else 0
+            kept = f"; {have} held, not downloaded" if have else ""
+            say(f"{day} candles {venue} {', '.join(tickers)}: {len(s)} files, {sum(b for b, _ in s.values()) / 1e6:,.1f} MB{kept}")
         say(
             f"{len(work)} day(s) to fetch: {files:,} files, {size / 1e6:,.1f} MB, about ${cost:,.2f} "
             f"(an estimate, {lists} listing requests included); {skipped} ticker-day(s) already in the manifest"
@@ -338,14 +392,14 @@ def run_hyperliquid(args, say) -> int:
         return 0
 
     _remember_sampling(store, args)
-    ledger = {r["key"]: r for r in _manifest.read_objects(store).iter_rows(named=True)}
     # Every day listed before the first is downloaded: the run's size and bill are known, and stated, up front.
-    sizes = {d: held_files(d) for d, _ in work}
-    planned = Spend(sum(len(s) for s in sizes.values()), sum(b for s in sizes.values() for b, _ in s.values()), lists)
+    _, planned = plan_spend()
     progress = Progress(store.parent, len(work), planned)
     failed, state = 0, "finished"
     for n, (day, tickers) in enumerate(work):
-        files = sizes[day]
+        # Asked again here: the day before may have held this day's shared file.
+        ask = to_ask(day)
+        files = listed(ask)
         cost = Spend(len(files), sum(b for b, _ in files.values()))
         if args.budget is not None and (progress.spent + cost).usd + planned.lists * LIST_USD > args.budget:
             state = "stopped at the budget"
@@ -355,7 +409,8 @@ def run_hyperliquid(args, say) -> int:
             )
             break
         try:
-            rows, objects, line, bad = _fetch_hyperliquid_day(store, day, tickers, symbols, files, sign, args.jobs, ledger, held)
+            changed, downloaded = _hold(store, ask, files, sign, args.jobs, ledger)
+            rows, objects, line, bad = _build_hyperliquid_day(store, day, tickers, symbols, args.jobs, ledger, held, changed, downloaded)
         except Refused:
             progress.write(f"refused at {day}", day)
             raise  # credentials, a 403, a host or key refused: every later day would fail the same way
@@ -440,67 +495,127 @@ class Progress:
         tmp.replace(self.path)
 
 
-def _fetch_hyperliquid_day(store, day, tickers, symbols, files, sign, jobs, ledger, held) -> tuple[list[dict], list[dict], str, int]:
-    """Download, check, read and write one day for its tickers: manifest rows, ledger rows, a line, and 1 if it failed."""
+def _hold(store: Path, ask: list[str], files: dict[str, tuple[int, str]], sign, jobs: int, ledger: dict[str, dict]) -> tuple[list[str], int]:
+    """Make hour files held: download each asked key the bucket lists (`files`), keep it in the raw folder, record it.
+
+    Returns the keys whose bytes differ from the ledger's (an hour the
+    archive rewrote: its held file is left as it is), and how many files
+    were downloaded. A key the bucket does not list is recorded `absent`,
+    so it is not asked for again by accident. The ledger is written here,
+    before the day is built: a file paid for is held even if the build
+    then fails.
+    """
+    venue = _instruments.HYPERLIQUID
+    if not ask:
+        return [], 0
+    now = datetime.now(UTC)
+
+    def one(k: str):
+        if k not in files:
+            return k, None
+        response = s3(k, sign)
+        if response.status == 404:
+            return k, None
+        if response.status != 200:
+            raise Refused(f"{k} answered HTTP {response.status} ({_s3_code(response)})")
+        return k, response
+
+    changed, records, downloaded = [], [], 0
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for k, response in pool.map(one, sorted(ask)):
+            if response is None:
+                if not _raw.held(store, venue, k, ledger):
+                    records.append({"bucket": _hyperliquid.BUCKET, "key": k, "etag": None, "bytes": None, "sha256": None,
+                                    "fetched_at_recv": now, "status": _raw.ABSENT})  # fmt: skip
+                continue
+            downloaded += 1
+            digest = hashlib.sha256(response.body).hexdigest()
+            old = ledger.get(k)
+            if old is not None and old["sha256"] is not None and old["sha256"] != digest:
+                changed.append(k)
+                continue
+            _raw.write(store, venue, k, response.body)
+            etag = response.headers.get("etag", "").strip('"') or files[k][1]
+            records.append({"bucket": _hyperliquid.BUCKET, "key": k, "etag": etag, "bytes": len(response.body), "sha256": digest,
+                            "fetched_at_recv": now, "status": old["status"] if old is not None and old["sha256"] == digest else "ok"})  # fmt: skip
+    if records:
+        _manifest.upsert_objects(store, records)
+        ledger.update({r["key"]: r for r in records})
+    return changed, downloaded
+
+
+def _build_hyperliquid_day(
+    store: Path, day: date, tickers: list[str], symbols: dict[str, str], jobs: int,
+    ledger: dict[str, dict], held: dict, changed: list[str], downloaded: int = 0,
+) -> tuple[list[dict], list[dict], str, int]:  # fmt: skip
+    """Build one day for its tickers from the held hour files: manifest rows, ledger rows, a line, and 1 if it failed.
+
+    Nothing here asks the bucket. The ledger rows returned are held files
+    whose read status changed (an hour that now reads, or no longer does).
+    """
     venue = _instruments.HYPERLIQUID
     began = time.perf_counter()
     now = datetime.now(UTC)
     coins = {symbols[t]: t for t in tickers}
-    folders = sorted({k.rsplit("/", 1)[0] + "/" for k in files})
-    base = {"kind": "candles", "venue": venue, "date": day, "url": " ".join(f"s3://{_hyperliquid.BUCKET}/{f}" for f in folders),
+    needed = _hyperliquid.keys(day)
+    have = [k for k in needed if _raw.held(store, venue, k, ledger)]
+    folders = sorted({k.rsplit("/", 1)[0] + "/" for k in have})
+    base = {"kind": "candles", "venue": venue, "date": day, "url": " ".join(f"s3://{_hyperliquid.BUCKET}/{f}" for f in folders) or None,
             "published_sha256": None, "fetched_at_recv": now}  # fmt: skip
-    if not any(p.own in files for p in _hyperliquid.parts(day) if p.own):
-        rows = [{**base, "ticker": t, "url": base["url"] or None, "bytes": None, "sha256": None, "rows": None, "status": "absent"} for t in tickers]
+
+    def mismatched() -> list[dict]:
+        # The day as loaded is kept: its rows say so, and a day never built gets rows that say only that.
+        return [{**held[(t, day)], "fetched_at_recv": now, "status": "mismatch"} if (t, day) in held else
+                {**base, "ticker": t, "bytes": None, "sha256": None, "rows": None, "status": "mismatch"} for t in tickers]  # fmt: skip
+
+    if changed:
+        # The archive rewrote an hour already read: keep the day as loaded, and say which hour.
+        return mismatched(), [], f"{day} candles {venue} MISMATCH: {', '.join(changed)} changed since read; the held day is kept", 1
+    if not any(p.own in have for p in _hyperliquid.parts(day) if p.own):
+        rows = [{**base, "ticker": t, "bytes": None, "sha256": None, "rows": None, "status": "absent"} for t in tickers]
         return rows, [], f"{day} candles {venue} absent: the archive holds none of the day's hours", 0
 
     def one(k: str):
-        response = s3(k, sign)
-        if response.status == 404:
-            return k, None, None
-        if response.status != 200:
-            raise Refused(f"{k} answered HTTP {response.status} ({_s3_code(response)})")
-        digest = hashlib.sha256(response.body).hexdigest()
-        etag = response.headers.get("etag", "").strip('"') or files[k][1]
-        record = {"bucket": _hyperliquid.BUCKET, "key": k, "etag": etag, "bytes": len(response.body), "sha256": digest,
-                  "fetched_at_recv": now, "status": "ok"}  # fmt: skip
         try:
-            trades = _hyperliquid.scan(response.body, k, coins)
+            body = _raw.read(store, venue, k, ledger)
+        except _raw.Changed:
+            return k, None, None
+        try:
+            return k, _hyperliquid.scan(body, k, coins), "ok"
         except _hyperliquid.HourFailed as e:
-            trades = e
-            record["status"] = e.cause
-        return k, trades, record
+            return k, e, e.cause
 
-    read_hours: dict = {k: None for k in _hyperliquid.keys(day)}
-    records: list[dict] = []
+    read_hours: dict = {k: None for k in needed}
+    rotten, objects = [], []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for k, trades, record in pool.map(one, sorted(files)):
+        for k, trades, status in pool.map(one, have):
+            if status is None:
+                rotten.append(k)
+                continue
             read_hours[k] = trades
-            if record is not None:
-                records.append(record)
-
-    changed = [r["key"] for r in records if (old := ledger.get(r["key"])) is not None and old["sha256"] != r["sha256"]]
-    if changed:
-        # The archive rewrote an hour already read: keep the day as loaded, and say which hour.
-        rows = [{**held[(t, day)], "fetched_at_recv": now, "status": "mismatch"} if (t, day) in held else
-                {**base, "ticker": t, "bytes": None, "sha256": None, "rows": None, "status": "mismatch"} for t in tickers]  # fmt: skip
-        return rows, [], f"{day} candles {venue} MISMATCH: {', '.join(changed)} changed since read; the held day is kept", 1
+            if ledger[k]["status"] != status:
+                objects.append({**ledger[k], "status": status})
+    if rotten:
+        # A held file is no longer the bytes the ledger recorded: it is not read, and the day as loaded is kept.
+        line = f"{day} candles {venue} MISMATCH: {', '.join(rotten)} no longer match the ledger's sha256; the held day is kept (--refetch replaces them)"
+        return mismatched(), [], line, 1
 
     bars, gaps = _hyperliquid.assemble(day, read_hours, {t: symbols[t] for t in tickers})
     for t in tickers:
         _write(bars.filter(pl.col("ticker") == t), _manifest.day_path(store, "candles", venue, t, day))
     _write(gaps, _manifest.gaps_path(store, venue, day))
     status = "partial" if gaps.height else "ok"
-    total = sum(r["bytes"] for r in records)
-    digest = hashlib.sha256("\n".join(f"{r['key']} {r['sha256']}" for r in sorted(records, key=lambda r: r["key"])).encode()).hexdigest()
+    total = sum(ledger[k]["bytes"] for k in have)
+    digest = hashlib.sha256("\n".join(f"{k} {ledger[k]['sha256']}" for k in sorted(have)).encode()).hexdigest()
     counts = dict(bars.group_by("ticker").len().iter_rows())
     rows = [{**base, "ticker": t, "bytes": total, "sha256": digest, "rows": counts.get(t, 0), "status": status} for t in tickers]
     causes = gaps.group_by("cause").agg(pl.len(), (pl.col("to_ts") - pl.col("from_ts")).sum().alias("span")).sort("cause")
     stated = "; gaps: " + ", ".join(f"{c} {n} ({s})" for c, n, s in causes.iter_rows()) if gaps.height else ""
     line = (
         f"{day} candles {venue} {status} {bars.height:,} bars ({', '.join(f'{t} {counts.get(t, 0)}' for t in tickers)}) "
-        f"from {len(records)} files, {total / 1e6:,.1f} MB, {time.perf_counter() - began:.1f}s{stated}"
+        f"from {len(have)} files ({downloaded} downloaded), {total / 1e6:,.1f} MB, {time.perf_counter() - began:.1f}s{stated}"
     )
-    return rows, records, line, 0
+    return rows, objects, line, 0
 
 
 def _write(frame: pl.DataFrame, path: Path) -> None:

@@ -8,6 +8,9 @@ archive is not kept (one BTC book day is 638 MB unzipped, 2026-09-26);
 A day built from many files (hyperliquid-s3: 25 hour files, every ticker at
 once) also has one row per file in the object ledger, `objects.parquet`:
 its key, ETag, size and sha256, so a refetch names the hour that changed.
+Those files are the exception to the rule above: the bucket bills each
+download, so they are kept under `raw/` (`_raw`), and the ledger's sha256
+vouches for each. A key the bucket did not list is recorded `absent`.
 """
 
 import fcntl

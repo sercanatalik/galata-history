@@ -21,7 +21,7 @@ from conftest import utc
 
 import galata_history as gh
 from galata_history import Refused
-from galata_history.reference import _hyperliquid, _instruments, _manifest, fetch
+from galata_history.reference import _hyperliquid, _instruments, _manifest, _raw, fetch
 
 DATA = Path(__file__).parent / "data" / "hyperliquid_s3"
 HOST = _hyperliquid.HOST
@@ -659,7 +659,7 @@ def the_documented_dry_run_runs(store, bucket):
     for d in range(21, 28):
         bucket.day(date(2026, 9, d))
     code, said = _run("candles", VENUE, "BTC", "CL", "--from", "2026-09-21", "--to", "2026-09-27", "--sample", "every:1", "--dry-run")
-    assert code == 0 and said[-1].startswith("7 day(s) to fetch: 175 files")
+    assert code == 0 and said[-1].startswith("7 day(s) to fetch: 169 files")
     assert bucket.gets() == []
 
 
@@ -886,7 +886,154 @@ def a_paid_update_reads_each_hour_once_for_every_ticker(store, bucket, monkeypat
     code, said = _update(DAYS[-1] + timedelta(days=1), "--paid")
     assert code == 0 and f"candles {VENUE} 2 ticker(s): {DAYS[1]} to {DAYS[3]}" in said
     again = bucket.gets()[before:]
-    # A day is 25 files (its own 24 and the next day's first hour), read once for both tickers together.
-    assert len(again) == 75 and len(set(again)) == 73, "three days of 25 files, not twice that for two tickers"
+    # A day is 25 files (its own 24 and the next day's first hour), read once for both tickers together. The
+    # first day held DAYS[1]'s first hour, and a day's spill is the next day's own: 3 x 24 files, each asked once.
+    assert len(again) == 72 and len(set(again)) == 72, "three days of 24 new files, each downloaded once"
     held = _manifest.read(store).filter(pl.col("status") == "ok").group_by("ticker").len().sort("ticker").rows()
     assert held == [("BTC", 4), ("CL", 4)]
+
+
+# ---- the raw files, kept -------------------------------------------------------
+
+
+def _raw_file(store, key: str) -> Path:
+    return _raw.path(store, VENUE, key)
+
+
+def _ledger(store) -> dict:
+    return {r["key"]: r for r in _manifest.read_objects(store).iter_rows(named=True)}
+
+
+def every_downloaded_hour_is_kept_at_the_buckets_key(store, bucket):
+    _trading_day(bucket)
+    assert _fetch("BTC")[0] == 0
+    kept = sorted(str(p.relative_to(store / "raw" / VENUE)) for p in (store / "raw").rglob("*.lz4"))
+    assert kept == sorted(_hyperliquid.keys(D))
+    assert f"{BLOCK}/hourly/20260925/0.lz4" in kept  # the day's last second, under the next day's folder
+    assert _raw_file(store, K14).read_bytes() == bucket.objects[K14]
+    assert hashlib.sha256(bucket.objects[K14]).hexdigest() == _ledger(store)[K14]["sha256"]
+    assert not list((store / "raw").rglob("*.tmp"))
+
+
+def a_file_without_a_ledger_row_is_not_held(store):
+    _raw.write(store, VENUE, K14, b"bytes")
+    assert _raw_file(store, K14).is_file()
+    assert not _raw.held(store, VENUE, K14, {})
+    assert not _raw.held(store, VENUE, K14, {K14: {"sha256": None}})  # a key recorded absent holds nothing
+    assert _raw.held(store, VENUE, K14, {K14: {"sha256": hashlib.sha256(b"bytes").hexdigest()}})
+
+
+def a_write_stopped_before_the_rename_leaves_no_file(store, monkeypatch):
+    def stopped(src, dst):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_raw.os, "replace", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        _raw.write(store, VENUE, K14, b"half")
+    assert not _raw_file(store, K14).exists()
+    assert not [p for p in (store / "raw").rglob("*") if p.is_file()]
+
+
+def a_stray_file_is_downloaded_over(store, bucket):
+    _trading_day(bucket)
+    _raw.write(store, VENUE, K14, b"left by a run that stopped before the ledger")
+    assert _fetch("BTC")[0] == 0
+    assert K14 in bucket.gets()
+    assert _raw_file(store, K14).read_bytes() == bucket.objects[K14]
+
+
+def a_ticker_added_later_is_built_from_the_held_files(store, bucket, monkeypatch):
+    _trading_day(bucket)
+    _fetch("BTC")
+    asked = len(bucket.asked)
+
+    def no_credentials():
+        raise AssertionError("a day built from held files asks for no credentials")
+
+    monkeypatch.setattr(fetch, "_signer", no_credentials)
+    code, said = _fetch("CL")
+    assert code == 0, said
+    assert len(bucket.asked) == asked  # not a GET, not a listing
+    assert "(0 downloaded)" in said[0]
+    got = gh.reference.candles(["BTC", "CL"], "2026-09-24T00:00Z", "2026-09-25T00:00Z", venues=[VENUE]).collect()
+    assert got.select("ticker", "close").rows() == [("BTC", 100.0), ("BTC", 101.0), ("CL", 95.0)]
+
+
+def a_held_file_that_changed_on_disk_is_not_read(store, bucket):
+    _trading_day(bucket)
+    _fetch("BTC")
+    bars = _manifest.day_path(store, "candles", VENUE, "BTC", D)
+    before = bars.read_bytes()
+    _raw_file(store, K14).write_bytes(_blocks(_pair("BTC", 1, "2026-09-24T14:05:01", 999)))
+    code, said = _fetch("BTC", extra=("--refetch-absent",))  # nothing to rebuild: the day is ok
+    assert code == 0 and bars.read_bytes() == before
+    # Asked to build from it (another ticker), the file is refused by its digest.
+    code, said = _fetch("CL")
+    assert code == 1 and "MISMATCH" in said[0] and K14 in said[0] and "ledger" in said[0]
+    assert bars.read_bytes() == before
+    m = _manifest.read(store)
+    assert dict(m.select("ticker", "status").iter_rows()) == {"BTC": "ok", "CL": "mismatch"}
+    assert not _manifest.day_path(store, "candles", VENUE, "CL", D).exists()
+
+
+def a_changed_hour_on_refetch_leaves_the_held_file(store, bucket):
+    _trading_day(bucket)
+    _fetch("BTC")
+    held = _raw_file(store, K14).read_bytes()
+    bucket.objects[K14] = _blocks(_pair("BTC", 1, "2026-09-24T14:05:01", 999))
+    assert _fetch("BTC", extra=("--refetch",))[0] == 1
+    assert _raw_file(store, K14).read_bytes() == held
+
+
+def a_dry_run_counts_only_the_files_not_held(store, bucket):
+    nxt = date(2026, 9, 25)
+    _trading_day(bucket)
+    _trading_day(bucket, nxt)
+    _fetch("BTC")
+    gets = len(bucket.gets())
+    code, said = _run("candles", VENUE, "CL", "--from", "2026-09-24", "--to", "2026-09-25", "--sample", "every:1", "--dry-run")
+    assert code == 0 and len(bucket.gets()) == gets
+    # The 24th is held whole (its spill is the 25th's hour 0, held too): only the 25th's other 24 files remain.
+    assert said[0].startswith("2026-09-24 candles hyperliquid-s3 CL: 0 files, 0.0 MB; 25 held")
+    assert said[1].startswith("2026-09-25 candles hyperliquid-s3 CL: 24 files") and "1 held" in said[1]
+    assert said[-1].startswith("2 day(s) to fetch: 24 files")
+    with pytest.raises(Refused, match=r"declared days only: 2 days need 24 hour files"):
+        _run("candles", VENUE, "CL", "--from", "2026-09-24", "--to", "2026-09-25")
+
+
+def a_missing_hour_is_not_asked_for_again(store, bucket):
+    k7 = _key(BLOCK, "2026-09-24T07:00:00")
+    _trading_day(bucket)
+    del bucket.objects[k7]
+    _fetch("BTC")
+    assert _ledger(store)[k7]["status"] == "absent" and not _raw_file(store, k7).exists()
+    asked = len(bucket.asked)
+    code, said = _fetch("CL")
+    assert code == 0 and " partial " in said[0] and len(bucket.asked) == asked
+
+
+def a_stopped_run_is_continued_by_the_same_command(store, bucket, monkeypatch):
+    days = [D, date(2026, 9, 25), date(2026, 9, 26)]
+    for d in days:
+        _trading_day(bucket, d)
+    real, calls = fetch._build_hyperliquid_day, []
+
+    def expiring(store_, day, *a, **k):
+        calls.append(day)
+        if len(calls) == 2:
+            raise Refused("the AWS credentials of profile test could not be loaded")
+        return real(store_, day, *a, **k)
+
+    monkeypatch.setattr(fetch, "_build_hyperliquid_day", expiring)
+    argv = ("candles", VENUE, "BTC", "--from", "2026-09-24", "--to", "2026-09-26", "--sample", "every:1")
+    with pytest.raises(Refused, match="profile test"):
+        _run(*argv)
+    assert _manifest.read(store)["date"].to_list() == [D]
+    monkeypatch.setattr(fetch, "_build_hyperliquid_day", real)
+    gets = len(bucket.gets())
+    code, said = _run(*argv)
+    assert code == 0 and _manifest.read(store)["status"].to_list() == ["ok"] * 3
+    # The second day's files were paid for before the stop, and are not paid for again.
+    assert len(bucket.gets()) - gets == 24
+
+
