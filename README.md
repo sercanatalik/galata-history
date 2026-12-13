@@ -40,6 +40,7 @@ One folder holds everything: `--data <folder>`, else `GALATA_HISTORY_DATA`, else
     manifest.parquet         one row per (kind, venue, ticker, date), with its status
     series.parquet           the sampling rule of each series fetched under --sample
     objects.parquet          Hyperliquid's hour files: key, ETag, sha256
+    raw/hyperliquid-s3/      those hour files, kept at the bucket's key (~28 MB each, ~700 MB a day)
     kind=.../venue=.../ticker=.../date=<day>.parquet
     events/                  the CPI, jobs and FOMC calendars
   crypto/                    the archive: what export writes, and only here
@@ -103,6 +104,7 @@ AWS_PROFILE=hl galata-history fetch candles hyperliquid-s3 BTC ETH HYPE --from 2
 - `--budget <usd>` stops before the run's estimated spend passes that amount, exits 0, and says how many days are left. Run the same line again to carry on: days held are skipped.
 - `--newest-first` fetches the latest days first.
 - Every hour file is read once for all the tickers named, so name them together.
+- **Every hour file downloaded is kept** under `reference/raw/hyperliquid-s3/`, at the bucket's key, and a day is built from disk. A ticker added later, or a day rebuilt, downloads nothing and needs no AWS login; `--dry-run` counts only the files not held. The price is disk: about 25 files of ~28 MB a day, ~700 MB, so ~250 GB a year of days, and `backup` mirrors them. A file whose bytes no longer match the ledger's sha256 is not read: the day is `mismatch`, and `--refetch` downloads it again.
 - Progress is written after every day to `<data>/hl_backfill.status`: days done and failed, bytes, and estimated dollars. It never holds a credential.
 - A day with a missing hour or a silence of 10 s or more is `partial`, and is asked again only with `--refetch-absent`.
 
