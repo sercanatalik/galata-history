@@ -20,7 +20,7 @@ from ..reference import _derive, _hyperliquid, _instruments, _sources
 FORMAT = 2
 
 # The quote currency of each venue's instruments: what its prices and notionals are in.
-CCY = {"binance-um": "USDT", "bybit-linear": "USDT", "okx-swap": "USDT", _instruments.HYPERLIQUID: "USDC", _instruments.DERIVE: "USDC"}
+CCY = {"binance-um": "USDT", "bybit-linear": "USDT", "okx-swap": "USDT", _instruments.HYPERLIQUID: "USDC", _instruments.DERIVE: "USDC", _instruments.HYPERLIQUID_API: "USDC"}
 
 TIME = "UTC microseconds, venue clock"
 LEAD = {"key": pl.String, "venue": pl.String, "venue_symbol": pl.String, "ccy": pl.String}

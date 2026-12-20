@@ -934,6 +934,12 @@ def run(argv: list[str] | None = None, say=print) -> int:
         from . import derive
 
         return derive.run(args, say)
+    if args.venue == _instruments.HYPERLIQUID_API:
+        from . import hyperliquid_api
+
+        return hyperliquid_api.run(args, say)
+    if args.pace is not None:
+        raise Refused(f"--pace is for {_instruments.HYPERLIQUID_API}, the venue asked one request at a time")
     if args.kind not in _instruments.ARCHIVE_KINDS:
         raise Refused(f"{args.kind} is {_instruments.DERIVE}'s alone: {args.venue} publishes no {args.kind} archive")
     if first is None or last is None:
@@ -1078,6 +1084,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--budget", type=float, metavar="USD", help=f"{_instruments.HYPERLIQUID}: stop before this run's estimated spend passes this many US dollars")
     p.add_argument("--newest-first", action="store_true", help=f"{_instruments.HYPERLIQUID}: fetch the latest days first")
+    p.add_argument("--pace", type=float, metavar="SECONDS", help=f"{_instruments.HYPERLIQUID_API}: seconds between requests (default 10)")
     return p
 
 

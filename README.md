@@ -3,11 +3,12 @@
 Galata's historical market data, in one place: fetch venues' published history into a store on this machine, export it as one table per data type, verify it, read it from Python, and mirror it to a backup folder.
 
 ```
- venue archives ─┐
- Hyperliquid S3 ─┼─ fetch ─▶ <data>/reference ─ export ─▶ <data>/crypto ─ verify
- Derive API ─────┘                 │                            │
-                                   └──────── backup ────────────┴─▶ <backup folder>
-                              read (galata_history.candles, .trades, ...)
+  venue archives ─┐
+  Hyperliquid S3 ─┤
+ Hyperliquid API ─┼─ fetch ─▶ <data>/reference ─ export ─▶ <data>/crypto ─ verify
+      Derive API ─┘                  │                            │
+                                    └──────── backup ────────────┴─▶ <backup folder>
+                               read (galata_history.candles, .trades, ...)
 ```
 
 Every step is started by a person. Nothing here installs a schedule, a service or a timer.
@@ -73,6 +74,7 @@ galata-history fetch <kind> <venue> <tickers...> --from <date> --to <date> [--da
 | `okx-swap` | `trades` | `static.okx.com` | 2021-11-01 |
 | `hyperliquid-s3` | `candles` (built from fills), with its gaps | `s3://hl-mainnet-node-data`, requester-pays | 2025-03-22 |
 | `derive-xyz` | `trades`, `option_trades`, `candles`, `index`, `funding`, `settlements`, `liquidations`, `instruments` | `api.derive.xyz/v3/public`, no credential | see [Derive](#derive) |
+| `hyperliquid` | `funding` (settled, hourly) | `api.hyperliquid.xyz/info`, `fundingHistory`, no credential | each ticker's `hyperliquid-s3` listing; see [Hyperliquid's funding](#hyperliquids-funding) |
 
 Always size it first:
 
@@ -160,6 +162,22 @@ Measured 2026-12-12, BTC, the UTC day 2026-12-10:
 
 The bars' volume equals the trades' in each of the 639 minutes that traded. `export --full` then `verify` passed on all eight tables.
 
+### Hyperliquid's funding
+
+Hyperliquid's bucket holds fills and no funding, so the settled hourly rate is read from the venue's public `fundingHistory` method under its own venue name, `hyperliquid`, one UTC month per ticker. No credential is used. The tickers and coins are `hyperliquid-s3`'s (`GOLD` is asked as `xyz:GOLD`), and each is asked from its listing.
+
+```sh
+galata-history fetch funding hyperliquid BTC GOLD --from 2025-03-01 --to 2026-11-30 --dry-run
+galata-history fetch funding hyperliquid BTC GOLD --from 2025-03-01 --to 2026-11-30 [--pace 10]
+```
+
+- **A row is the hour ending at `ts`**, with the rate settled then, as Derive's funding is. The venue stamps a settlement 0 to 185 ms after its hour (measured), and `ts` is the hour. The premium is not kept.
+- **A month is asked once it has ended**, in requests of at most 500 rows. One that ends before the ticker's listing is recorded `absent` without a request; one the venue answers with no row is `absent`; a refetch that differs is `mismatch`, and the held month is kept.
+- **Paced at one request every 10 s** (`--pace`), one at a time. The method is free, but each request costs weight on the caller's address, which may be shared with a capture: at this pace about 270 a minute of the venue's 1,200 an address. A refusal for the rate limit (HTTP 429) is waited out for 60 s and asked again; a second one stops that ticker, and the run names the months it left.
+- **The whole history is about 580 requests**: 298 months of the 22 tickers from their listings to November 2026, about 96 minutes at the default pace. `--dry-run` states the figure per ticker and asks nothing.
+
+Measured 2026-12-20: every answer HTTP 200, a JSON list of `{coin, fundingRate, premium, time}`, oldest first, at most 500 rows, one an hour; `startTime` and `endTime` both inclusive; a day before a market's listing answers `[]`.
+
 ### Keeping it current
 
 ```sh
@@ -175,6 +193,7 @@ galata-history fetch update --paid --budget 2    # Hyperliquid too
 - A day asked before the venue published it is recorded `absent` and asked again next time.
 - Hyperliquid is left alone without `--paid`, so a routine catch-up never spends money.
 - Derive's `instruments` is taken again as it stands, under today's date.
+- Hyperliquid's funding is extended like any free series, a month after it ends. That calls the venue's API from the host `update` runs on, about one request a ticker a month.
 
 ## Export
 
@@ -263,7 +282,7 @@ uv run ruff check
 uv run pytest -q
 ```
 
-No test asks a venue: each serves a fixture archive written in the test, and Derive's are its recorded answers with every address replaced. The fetch and export code was lifted from `galata-research` at commit `0a22ca7`, where its measurements and history are.
+No test asks a venue: each serves a fixture archive written in the test, Derive's are its recorded answers with every address replaced, and Hyperliquid's funding is two recorded days of `fundingHistory`. The fetch and export code was lifted from `galata-research` at commit `0a22ca7`, where its measurements and history are.
 
 ## Licence
 
