@@ -96,13 +96,17 @@ from datetime import UTC, date, datetime, timedelta
 
 from .._errors import Refused
 
-VENUES = ("binance-um", "bybit-linear", "okx-swap", "hyperliquid-s3", "derive-xyz")
+VENUES = ("binance-um", "bybit-linear", "okx-swap", "hyperliquid-s3", "derive-xyz", "hyperliquid")
 # The venue built from fills rather than fetched as files: one pass over an hour serves every ticker.
 HYPERLIQUID = "hyperliquid-s3"
 # The store's kind for a venue's own hours missing or unreadable, written beside its candles.
 GAPS = "gaps"
 # The venue read from its public API rather than from files: a day is a query, paged to its end (`derive`).
 DERIVE = "derive-xyz"
+# Hyperliquid's own public API, for what its bucket does not hold: settled hourly funding
+# (`hyperliquid_api`). Its instruments are hyperliquid-s3's, under the same tickers and coins.
+HYPERLIQUID_API = "hyperliquid"
+HYPERLIQUID_API_KINDS = ("funding",)
 KINDS = ("trades", "depth", "book", "candles", "funding", "premium", "daily", "option_trades", "index", "settlements", "liquidations", "instruments")
 # The kinds only Derive has, and the two of them that are the venue's own, not a ticker's.
 # The kinds a venue publishes as files.
@@ -230,6 +234,9 @@ ARCHIVE_FROM: dict[tuple[str, str], date] = {
     (DERIVE, "funding"): date(2026, 10, 1),  # the month holding its first hour, 2026-10-06 18:00
     (DERIVE, "settlements"): date(2026, 10, 7),
     (DERIVE, "liquidations"): date(2023, 12, 19),
+    # Hyperliquid's `fundingHistory`, MEASURED 2025-09-25: BTC and ETH from 2023-05-12. A ticker is
+    # asked from its listing (hyperliquid-s3's), so the five crypto perps from 2025-03-22.
+    (HYPERLIQUID_API, "funding"): date(2023, 5, 12),
 }
 
 # How far a venue's archive day ends before the UTC day of the same date:
@@ -261,6 +268,8 @@ def instrument(venue: str, ticker: str) -> Instrument:
         if not _SYMBOL.fullmatch(ticker):
             raise Refused(f"{ticker!r} is not a Binance base asset name")
         return Instrument(f"{ticker}USDT", OPEN_LISTED)
+    if venue == HYPERLIQUID_API:
+        venue = HYPERLIQUID  # one listing: the API's coins are the bucket's
     try:
         return INSTRUMENTS[(venue, ticker)]
     except KeyError:
